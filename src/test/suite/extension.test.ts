@@ -584,6 +584,80 @@ suite("Extension Test Suite", function() {
       }
     });
 
+    // KEY TEST: Verifies globalFolder is created even when workspace has its own config.
+    // This ensures files outside the workspace can be formatted using user-level config,
+    // regardless of whether workspace folders have their own dprint.json.
+    test("file outside workspace formatted when workspace HAS config", async () => {
+      const { dprintConfigDir, cleanup } = setupTempConfigDir();
+
+      try {
+        // CRITICAL: Create workspace config FIRST - this is what makes this test different
+        // The workspace has its own dprint.json, but we still need globalFolder
+        // to format files outside the workspace using user-level config.
+        context.createDprintJson();
+
+        // Create user-level config
+        fs.writeFileSync(
+          path.join(dprintConfigDir, "dprint.json"),
+          JSON.stringify({
+            includes: ["**/*.json"],
+            plugins: ["https://plugins.dprint.dev/json-0.19.4.wasm"],
+            json: {
+              "array.preferSingleLine": true,
+              "object.preferSingleLine": true,
+            },
+          }),
+        );
+
+        // Restart extension - it should discover BOTH workspace config AND user-level config
+        await vscode.commands.executeCommand("dprint.restart");
+        await waitAfterRestart();
+        await context.sleep(1000);
+
+        // Create a file OUTSIDE the workspace
+        const outsideFilePath = path.join(dprintConfigDir, "outside_with_workspace.json");
+        fs.writeFileSync(outsideFilePath, "{\"key\":    \"value\"}");
+
+        // Open and format
+        const outsideUri = vscode.Uri.file(outsideFilePath);
+        const doc = await vscode.workspace.openTextDocument(outsideUri);
+        await vscode.window.showTextDocument(doc, vscode.ViewColumn.One, false);
+        await context.sleep(500);
+
+        const edits = await vscode.commands.executeCommand<vscode.TextEdit[]>(
+          "vscode.executeFormatDocumentProvider",
+          doc.uri,
+          { tabSize: 2, insertSpaces: true },
+        );
+
+        if (edits && edits.length > 0) {
+          const edit = new vscode.WorkspaceEdit();
+          edit.set(doc.uri, edits);
+          await vscode.workspace.applyEdit(edit);
+        }
+
+        const formattedText = doc.getText();
+
+        // On support_user_config: globalFolder=undefined, formatting fails, text unchanged
+        // On backup branch: globalFolder exists, formatting works
+        assert.notEqual(
+          formattedText,
+          "{\"key\":    \"value\"}",
+          "File outside workspace should be formatted even when workspace has its own config. "
+            + "This fails on support_user_config because globalFolder is only created when NO workspace config exists.",
+        );
+
+        assert.equal(
+          formattedText,
+          "{ \"key\": \"value\" }\n",
+          `Expected formatted output from user-level config. Got: ${JSON.stringify(formattedText)}`,
+        );
+      } finally {
+        cleanup();
+        await vscode.commands.executeCommand("dprint.restart");
+      }
+    });
+
     test("per-folder configPath setting is respected in multi-root simulation", async () => {
       const { tempConfigDir, cleanup } = setupTempConfigDir();
 

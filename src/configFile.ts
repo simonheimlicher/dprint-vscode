@@ -29,12 +29,15 @@ export async function discoverWorkspaceConfigFiles(opts: { maxResults?: number; 
     logger.logDebug(`Found ${workspaceConfigs.length} workspace config(s)`);
   }
 
-  // If no workspace configs found and user-level config check is enabled, check user directories
-  if (workspaceConfigs.length === 0 && config.checkUserLevelConfig) {
-    logger.logDebug("No workspace config found, checking user-level config directories...");
+  // Always check for user-level config when enabled, regardless of workspace configs.
+  // This ensures globalFolder can be created for files outside workspaces even when
+  // workspace folders have their own configs.
+  if (config.checkUserLevelConfig) {
+    logger.logDebug("Checking user-level config directories...");
     const userLevelConfig = await findUserLevelConfig(logger);
     if (userLevelConfig) {
-      return [userLevelConfig];
+      // Include user-level config along with any workspace configs
+      return [...workspaceConfigs, userLevelConfig];
     }
   }
 

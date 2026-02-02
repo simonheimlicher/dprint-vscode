@@ -418,6 +418,102 @@ suite("Extension Test Suite", function() {
       }
     });
 
+    // KEY TEST: VS Code workspace settings override user settings.
+    // Workspace: formatOnSave=false, defaultFormatter=other
+    // User: formatOnSave=true, defaultFormatter=dprint
+    // Expected: NO formatting (workspace settings win)
+    test("workspace editor settings override user editor settings", async () => {
+      const { dprintConfigDir, cleanup } = setupTempConfigDir();
+
+      try {
+        // Remove workspace dprint config - use user-level dprint config
+        removeWorkspaceConfig();
+
+        // Create user-level dprint config
+        fs.writeFileSync(
+          path.join(dprintConfigDir, "dprint.json"),
+          JSON.stringify({
+            includes: ["**/*.json"],
+            plugins: ["https://plugins.dprint.dev/json-0.19.4.wasm"],
+          }),
+        );
+
+        // User settings: formatOnSave=true, defaultFormatter=dprint
+        await vscode.workspace.getConfiguration("editor").update(
+          "formatOnSave",
+          true,
+          vscode.ConfigurationTarget.Global,
+        );
+        await vscode.workspace.getConfiguration("editor").update(
+          "defaultFormatter",
+          "dprint.dprint",
+          vscode.ConfigurationTarget.Global,
+        );
+
+        // Workspace settings: formatOnSave=false (overrides user)
+        // This simulates a project that doesn't want format-on-save
+        await vscode.workspace.getConfiguration("editor").update(
+          "formatOnSave",
+          false,
+          vscode.ConfigurationTarget.Workspace,
+        );
+
+        // Restart extension to pick up user-level dprint config
+        await vscode.commands.executeCommand("dprint.restart");
+        await waitAfterRestart();
+
+        // Create a test file inside the workspace
+        context.reset();
+        context.createFile("workspace_override_test.json", "");
+        const doc = await context.openAndShowDocument("workspace_override_test.json");
+
+        // Apply unformatted text
+        const originalText = "{\"no_format\":    5}";
+        const edit = new vscode.WorkspaceEdit();
+        edit.insert(doc.uri, new vscode.Position(0, 0), originalText);
+        await vscode.workspace.applyEdit(edit);
+
+        // Save - should NOT format because workspace formatOnSave=false
+        await doc.save();
+        await context.sleep(500);
+
+        // File should NOT be formatted (workspace setting wins)
+        const text = doc.getText();
+        assert.equal(
+          text,
+          originalText,
+          `Workspace formatOnSave=false should override user formatOnSave=true. Got: ${JSON.stringify(text)}`,
+        );
+
+        // But format command should still work (it ignores formatOnSave setting)
+        await context.formatCommand(doc.uri);
+        const formattedText = doc.getText();
+        assert.ok(
+          formattedText.includes("{ \"no_format\": 5 }"),
+          `Format command should still work. Got: ${JSON.stringify(formattedText)}`,
+        );
+      } finally {
+        // Reset all settings
+        await vscode.workspace.getConfiguration("editor").update(
+          "formatOnSave",
+          undefined,
+          vscode.ConfigurationTarget.Global,
+        );
+        await vscode.workspace.getConfiguration("editor").update(
+          "defaultFormatter",
+          undefined,
+          vscode.ConfigurationTarget.Global,
+        );
+        await vscode.workspace.getConfiguration("editor").update(
+          "formatOnSave",
+          undefined,
+          vscode.ConfigurationTarget.Workspace,
+        );
+        cleanup();
+        await vscode.commands.executeCommand("dprint.restart");
+      }
+    });
+
     test("workspace config takes priority over user-level", async () => {
       const { dprintConfigDir, cleanup } = setupTempConfigDir();
 

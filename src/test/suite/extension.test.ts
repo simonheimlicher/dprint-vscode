@@ -344,6 +344,80 @@ suite("Extension Test Suite", function() {
       }
     });
 
+    // KEY TEST: Format-on-save with user-level config inside workspace.
+    // This tests VS Code's built-in format-on-save mechanism with user-level config.
+    // If this fails, there may be an issue with formatter registration or VS Code's behavior.
+    test("format on save with user-level config inside workspace", async () => {
+      const { dprintConfigDir, cleanup } = setupTempConfigDir();
+
+      try {
+        // Remove any existing workspace config - force use of user-level config
+        removeWorkspaceConfig();
+
+        // Create user-level config
+        fs.writeFileSync(
+          path.join(dprintConfigDir, "dprint.json"),
+          JSON.stringify({
+            includes: ["**/*.json"],
+            plugins: ["https://plugins.dprint.dev/json-0.19.4.wasm"],
+          }),
+        );
+
+        // Configure formatOnSave and defaultFormatter
+        await vscode.workspace.getConfiguration("editor").update(
+          "formatOnSave",
+          true,
+          vscode.ConfigurationTarget.Global,
+        );
+        await vscode.workspace.getConfiguration("editor").update(
+          "defaultFormatter",
+          "dprint.dprint",
+          vscode.ConfigurationTarget.Global,
+        );
+
+        // Restart extension to pick up user-level config
+        await vscode.commands.executeCommand("dprint.restart");
+        await waitAfterRestart();
+
+        // Create a test file inside the workspace
+        context.reset();
+        context.createFile("format_on_save_user_config.json", "");
+        const doc = await context.openAndShowDocument("format_on_save_user_config.json");
+
+        // Apply unformatted text
+        const edit = new vscode.WorkspaceEdit();
+        edit.insert(doc.uri, new vscode.Position(0, 0), "{\"format_on_save\":    5}");
+        await vscode.workspace.applyEdit(edit);
+
+        // Save - should trigger VS Code's format-on-save with dprint
+        await doc.save();
+
+        // Wait for formatting to complete
+        await context.sleep(500);
+
+        // Check if formatted - dprint JSON plugin formats small objects on single line
+        const text = doc.getText();
+        assert.ok(
+          text.includes("{ \"format_on_save\": 5 }"),
+          `Format-on-save should work with user-level config inside workspace. Got: ${JSON.stringify(text)}`,
+        );
+      } finally {
+        // Reset settings
+        await vscode.workspace.getConfiguration("editor").update(
+          "formatOnSave",
+          undefined,
+          vscode.ConfigurationTarget.Global,
+        );
+        await vscode.workspace.getConfiguration("editor").update(
+          "defaultFormatter",
+          undefined,
+          vscode.ConfigurationTarget.Global,
+        );
+        cleanup();
+        await vscode.commands.executeCommand("dprint.restart");
+      }
+    });
+
     test("workspace config takes priority over user-level", async () => {
       const { dprintConfigDir, cleanup } = setupTempConfigDir();
 

@@ -344,6 +344,176 @@ suite("Extension Test Suite", function() {
       }
     });
 
+    // KEY TEST: Format-on-save with user-level config inside workspace.
+    // This tests VS Code's built-in format-on-save mechanism with user-level config.
+    // If this fails, there may be an issue with formatter registration or VS Code's behavior.
+    test("format on save with user-level config inside workspace", async () => {
+      const { dprintConfigDir, cleanup } = setupTempConfigDir();
+
+      try {
+        // Remove any existing workspace config - force use of user-level config
+        removeWorkspaceConfig();
+
+        // Create user-level config
+        fs.writeFileSync(
+          path.join(dprintConfigDir, "dprint.json"),
+          JSON.stringify({
+            includes: ["**/*.json"],
+            plugins: ["https://plugins.dprint.dev/json-0.19.4.wasm"],
+          }),
+        );
+
+        // Configure formatOnSave and defaultFormatter
+        await vscode.workspace.getConfiguration("editor").update(
+          "formatOnSave",
+          true,
+          vscode.ConfigurationTarget.Global,
+        );
+        await vscode.workspace.getConfiguration("editor").update(
+          "defaultFormatter",
+          "dprint.dprint",
+          vscode.ConfigurationTarget.Global,
+        );
+
+        // Restart extension to pick up user-level config
+        await vscode.commands.executeCommand("dprint.restart");
+        await waitAfterRestart();
+
+        // Create a test file inside the workspace
+        context.reset();
+        context.createFile("format_on_save_user_config.json", "");
+        const doc = await context.openAndShowDocument("format_on_save_user_config.json");
+
+        // Apply unformatted text
+        const edit = new vscode.WorkspaceEdit();
+        edit.insert(doc.uri, new vscode.Position(0, 0), "{\"format_on_save\":    5}");
+        await vscode.workspace.applyEdit(edit);
+
+        // Save - should trigger VS Code's format-on-save with dprint
+        await doc.save();
+
+        // Wait for formatting to complete
+        await context.sleep(500);
+
+        // Check if formatted - dprint JSON plugin formats small objects on single line
+        const text = doc.getText();
+        assert.ok(
+          text.includes("{ \"format_on_save\": 5 }"),
+          `Format-on-save should work with user-level config inside workspace. Got: ${JSON.stringify(text)}`,
+        );
+      } finally {
+        // Reset settings
+        await vscode.workspace.getConfiguration("editor").update(
+          "formatOnSave",
+          undefined,
+          vscode.ConfigurationTarget.Global,
+        );
+        await vscode.workspace.getConfiguration("editor").update(
+          "defaultFormatter",
+          undefined,
+          vscode.ConfigurationTarget.Global,
+        );
+        cleanup();
+        await vscode.commands.executeCommand("dprint.restart");
+      }
+    });
+
+    // KEY TEST: VS Code workspace settings override user settings.
+    // Workspace: formatOnSave=false, defaultFormatter=other
+    // User: formatOnSave=true, defaultFormatter=dprint
+    // Expected: NO formatting (workspace settings win)
+    test("workspace editor settings override user editor settings", async () => {
+      const { dprintConfigDir, cleanup } = setupTempConfigDir();
+
+      try {
+        // Remove workspace dprint config - use user-level dprint config
+        removeWorkspaceConfig();
+
+        // Create user-level dprint config
+        fs.writeFileSync(
+          path.join(dprintConfigDir, "dprint.json"),
+          JSON.stringify({
+            includes: ["**/*.json"],
+            plugins: ["https://plugins.dprint.dev/json-0.19.4.wasm"],
+          }),
+        );
+
+        // User settings: formatOnSave=true, defaultFormatter=dprint
+        await vscode.workspace.getConfiguration("editor").update(
+          "formatOnSave",
+          true,
+          vscode.ConfigurationTarget.Global,
+        );
+        await vscode.workspace.getConfiguration("editor").update(
+          "defaultFormatter",
+          "dprint.dprint",
+          vscode.ConfigurationTarget.Global,
+        );
+
+        // Workspace settings: formatOnSave=false (overrides user)
+        // This simulates a project that doesn't want format-on-save
+        await vscode.workspace.getConfiguration("editor").update(
+          "formatOnSave",
+          false,
+          vscode.ConfigurationTarget.Workspace,
+        );
+
+        // Restart extension to pick up user-level dprint config
+        await vscode.commands.executeCommand("dprint.restart");
+        await waitAfterRestart();
+
+        // Create a test file inside the workspace
+        context.reset();
+        context.createFile("workspace_override_test.json", "");
+        const doc = await context.openAndShowDocument("workspace_override_test.json");
+
+        // Apply unformatted text
+        const originalText = "{\"no_format\":    5}";
+        const edit = new vscode.WorkspaceEdit();
+        edit.insert(doc.uri, new vscode.Position(0, 0), originalText);
+        await vscode.workspace.applyEdit(edit);
+
+        // Save - should NOT format because workspace formatOnSave=false
+        await doc.save();
+        await context.sleep(500);
+
+        // File should NOT be formatted (workspace setting wins)
+        const text = doc.getText();
+        assert.equal(
+          text,
+          originalText,
+          `Workspace formatOnSave=false should override user formatOnSave=true. Got: ${JSON.stringify(text)}`,
+        );
+
+        // But format command should still work (it ignores formatOnSave setting)
+        await context.formatCommand(doc.uri);
+        const formattedText = doc.getText();
+        assert.ok(
+          formattedText.includes("{ \"no_format\": 5 }"),
+          `Format command should still work. Got: ${JSON.stringify(formattedText)}`,
+        );
+      } finally {
+        // Reset all settings
+        await vscode.workspace.getConfiguration("editor").update(
+          "formatOnSave",
+          undefined,
+          vscode.ConfigurationTarget.Global,
+        );
+        await vscode.workspace.getConfiguration("editor").update(
+          "defaultFormatter",
+          undefined,
+          vscode.ConfigurationTarget.Global,
+        );
+        await vscode.workspace.getConfiguration("editor").update(
+          "formatOnSave",
+          undefined,
+          vscode.ConfigurationTarget.Workspace,
+        );
+        cleanup();
+        await vscode.commands.executeCommand("dprint.restart");
+      }
+    });
+
     test("workspace config takes priority over user-level", async () => {
       const { dprintConfigDir, cleanup } = setupTempConfigDir();
 
@@ -577,6 +747,80 @@ suite("Extension Test Suite", function() {
           "{ \"outside\": 5 }\n",
           `Expected single-line format from user-level config. Got: ${JSON.stringify(formattedText)}. `
             + "If multi-line, the globalFolder may be using stopper config instead of user-level config.",
+        );
+      } finally {
+        cleanup();
+        await vscode.commands.executeCommand("dprint.restart");
+      }
+    });
+
+    // KEY TEST: Verifies globalFolder is created even when workspace has its own config.
+    // This ensures files outside the workspace can be formatted using user-level config,
+    // regardless of whether workspace folders have their own dprint.json.
+    test("file outside workspace formatted when workspace HAS config", async () => {
+      const { dprintConfigDir, cleanup } = setupTempConfigDir();
+
+      try {
+        // CRITICAL: Create workspace config FIRST - this is what makes this test different
+        // The workspace has its own dprint.json, but we still need globalFolder
+        // to format files outside the workspace using user-level config.
+        context.createDprintJson();
+
+        // Create user-level config
+        fs.writeFileSync(
+          path.join(dprintConfigDir, "dprint.json"),
+          JSON.stringify({
+            includes: ["**/*.json"],
+            plugins: ["https://plugins.dprint.dev/json-0.19.4.wasm"],
+            json: {
+              "array.preferSingleLine": true,
+              "object.preferSingleLine": true,
+            },
+          }),
+        );
+
+        // Restart extension - it should discover BOTH workspace config AND user-level config
+        await vscode.commands.executeCommand("dprint.restart");
+        await waitAfterRestart();
+        await context.sleep(1000);
+
+        // Create a file OUTSIDE the workspace
+        const outsideFilePath = path.join(dprintConfigDir, "outside_with_workspace.json");
+        fs.writeFileSync(outsideFilePath, "{\"key\":    \"value\"}");
+
+        // Open and format
+        const outsideUri = vscode.Uri.file(outsideFilePath);
+        const doc = await vscode.workspace.openTextDocument(outsideUri);
+        await vscode.window.showTextDocument(doc, vscode.ViewColumn.One, false);
+        await context.sleep(500);
+
+        const edits = await vscode.commands.executeCommand<vscode.TextEdit[]>(
+          "vscode.executeFormatDocumentProvider",
+          doc.uri,
+          { tabSize: 2, insertSpaces: true },
+        );
+
+        if (edits && edits.length > 0) {
+          const edit = new vscode.WorkspaceEdit();
+          edit.set(doc.uri, edits);
+          await vscode.workspace.applyEdit(edit);
+        }
+
+        const formattedText = doc.getText();
+
+        // On support_user_config: globalFolder=undefined, formatting fails, text unchanged
+        // On backup branch: globalFolder exists, formatting works
+        assert.notEqual(
+          formattedText,
+          "{\"key\":    \"value\"}",
+          "File outside workspace should be formatted even when workspace has its own config. "
+            + "This fails on support_user_config because globalFolder is only created when NO workspace config exists.",
+        );
+
+        assert.equal(
+          formattedText,
+          "{ \"key\": \"value\" }\n",
+          `Expected formatted output from user-level config. Got: ${JSON.stringify(formattedText)}`,
         );
       } finally {
         cleanup();
